@@ -12,6 +12,7 @@
 
 WiFiMulti wifiMulti;
 #define DEVICE "ESP32"
+#define DHTPIN 2
 
 #elif defined(ESP8266)
 
@@ -24,6 +25,9 @@ WiFiUDP udp;
 mDNSResolver::Resolver resolver(udp);
 
 #define DEVICE "ESP8266"
+#define DHTPIN D4
+
+
 #endif
 
 
@@ -34,8 +38,15 @@ mDNSResolver::Resolver resolver(udp);
 #include "UDPLogger.h"
 #include <InfluxDbClient.h>
 #include <ArduinoJson.h>
+#include <Adafruit_Sensor.h>
+#include <DHT.h>
+#include <DHT_U.h>
+#define DHTTYPE    DHT11
 
-String CONFIG_HOST = "http://piaware.local:9090";
+DHT_Unified dht(DHTPIN, DHTTYPE);
+
+//String CONFIG_HOST = "http://piaware.local:9090";
+String CONFIG_HOST = "http://192.168.0.163:9090";
 String CONFIG_FILE = "/sensors.json";
 HTTPClient http;
 
@@ -108,24 +119,29 @@ void connect_to_wifi()
 #endif
 
   Serial.println(logging_server.toString());
-  // logging_server =  IPAddress(192,168,0,3);
+  logging_server =  IPAddress(192,168,0,163);
   loggit = new UDPLogger(logging_server, (unsigned short int)8788);
   loggit->init(NAME);
 }
 
-void send_measurement(float value)
+void send_measurement(float value, float humidity = -1)
 {
   temperature.clearFields();
   // Report RSSI of currently connected network
   temperature.addField("rssi", WiFi.RSSI());
   temperature.addField("temp", value);
+  if (humidity != -1)
+  {
+    temperature.addField("humidity", humidity);
+  }
+
   bool answer = influx->writePoint(temperature);
 
   if (!answer)
   {
     Serial.print(influx->getLastErrorMessage());
-    Serial.print("Failed to send temp to influx");
-    loggit->send("error sending temp to influx");
+    Serial.print("Failed to send temp/humidity to influx");
+    loggit->send("error sending temp/humidity to influx");
   }
   else
     loggit->send(temperature.toLineProtocol());
@@ -159,6 +175,30 @@ float getTemperature()
   Serial.print(temp);
   Serial.println(" degrees C");
   return temp;
+}
+float getHumidity() {
+  
+  sensors_event_t event;
+  dht.temperature().getEvent(&event);
+  if (isnan(event.temperature)) {
+    Serial.println(F("Error reading temperature!"));
+  }
+  else {
+    Serial.print(F("Temperature: "));
+    Serial.print(event.temperature);
+    Serial.println(F("°C"));
+  }
+  // Get humidity event and print its value.
+  dht.humidity().getEvent(&event);
+  if (isnan(event.relative_humidity)) {
+    Serial.println(F("Error reading humidity!"));
+  }
+  else {
+    Serial.print(F("Humidity: "));
+    Serial.print(event.relative_humidity);
+    Serial.println(F("%"));
+  }
+ return event.relative_humidity;
 }
 
 void flash_the_LED()
@@ -225,7 +265,9 @@ void get_configuration(void)
         deep_sleep = true;
         sleep_for = 300 * US; // 5mins
         loggit->send("No config found - defaults used");
-      }
+        Serial.print("No config found - defaults used for ");
+        Serial.println(NAME);
+        }
       
       influx_host = buffer["influx_config"]["host"];
       influx_token = buffer["influx_config"]["token"];
@@ -296,11 +338,32 @@ void setup()
   }
 
   DS18B20.begin();
+  dht.begin();
+  sensors_event_t event;
+  dht.temperature().getEvent(&event);
+  if (isnan(event.temperature)) {
+    Serial.println(F("Error reading temperature!"));
+  }
+  else {
+    Serial.print(F("DHT Temperature: "));
+    Serial.print(event.temperature);
+    Serial.println(F("°C"));
+  }
+  // Get humidity event and print its value.
+  dht.humidity().getEvent(&event);
+  if (isnan(event.relative_humidity)) {
+    Serial.println(F("Error reading humidity!"));
+  }
+  else {
+    Serial.print(F("DHT Humidity: "));
+    Serial.print(event.relative_humidity);
+    Serial.println(F("%"));
+  }
 
-  Serial.println("init the dallas temp device");
 
   float temperatureC = getTemperature();
-  send_measurement(temperatureC);
+  float humidity = getHumidity();
+  send_measurement(temperatureC, humidity);
 
 #ifdef BATTERY
   float reading = analogRead(analog) * 1.0;
@@ -341,7 +404,8 @@ void loop()
       old_time = now;
       flash_the_LED();
       float temperatureC = getTemperature();
-      send_measurement(temperatureC);
+      float humidity = getHumidity();
+      send_measurement(temperatureC, humidity);
     }
   }
 }
