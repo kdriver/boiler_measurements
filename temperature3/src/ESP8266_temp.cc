@@ -101,7 +101,7 @@ void connect_to_wifi()
     logging_server =  IPAddress(192,168,0,3);
 #endif
   
-    loggit = new UDPLogger(logging_server.toString().c_str(),(unsigned short int)8788);
+    loggit = new UDPLogger(logging_server,(unsigned short int)8788);
     loggit->init(NAME);
 }
 

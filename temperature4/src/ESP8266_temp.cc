@@ -1,5 +1,5 @@
 
-#define NAME "study"
+#define NAME "Adams Bedroom"
 
 //  define battery if this is montoring the 12V battery voltage as well as the temp
 // #define BATTERY 1
@@ -89,17 +89,16 @@ void connect_to_wifi()
   {
     Serial.println(".");
     counter = counter + 1;
-    /*
     if (counter > 20)
     {
-      counter = 0;
-      WiFi.disconnect();
-      WiFi.begin(ssid, password);
-      Serial.println("\nretry Wifi\n");
+      Serial.println("Can't connect to WiFi");
+      delay(1000);
+      ESP.restart();
     }
-    */
     delay(500);
   }
+  Serial.print("Connected to WiFi, IP address: ");
+  Serial.println(WiFi.localIP());
   delay(10);
 
   if (!MDNS.begin(NAME))

@@ -14,7 +14,7 @@
 
 #include <TFT_eSPI.h>
 #include <Button2.h>
-#include <Stringhandler.h>
+//#include <Stringhandler.h>
 #include <ArduinoJson.h>
 // Select the Analog to Digital pin
 #define ADC A0
@@ -95,7 +95,7 @@ unsigned long clean_display_time;
 
 unsigned int boiler;
 unsigned int boiler_status= BOILER_OFF;
-unsigned int boiler_switched_on_time=0;
+unsigned long boiler_switched_on_time = 0; // use millis() units (ms)
 unsigned int abs_average;
 unsigned int number_of_resets;
 char web_page[16384];
@@ -762,7 +762,7 @@ String command(String udp_command)
       if ( boiler_status == BOILER_ON)
       {
         unsigned int boiler_on_for;
-        boiler_on_for = (millis()/1000) - boiler_switched_on_time;
+        boiler_on_for = (millis() - boiler_switched_on_time) / 1000;
         answer = "Boiler has been ON for " + String(boiler_on_for) + " seconds, Current ave " + String(ma) + " , ";
       }
       else
@@ -930,4 +930,34 @@ void loop()
     sprintf(output, "boiler burner switched OFF , was on for %d seconds \n", interval);
     loggit->send(output);
   }
+}
+
+
+
+enum class LogLevel {
+    DEBUG,
+    INFO,
+    WARNING,
+    ERROR
+};
+
+void log(LogLevel level, const String& message) {
+    String prefix;
+    switch(level) {
+        case LogLevel::DEBUG: prefix = "DEBUG: "; break;
+        case LogLevel::INFO: prefix = "INFO: "; break;
+        case LogLevel::WARNING: prefix = "WARNING: "; break;
+        case LogLevel::ERROR: prefix = "ERROR: "; break;
+    }
+    loggit->send(prefix + message);
+}
+bool validateConfiguration() {
+    if (sample_average == 0 || sample_period == 0 || loop_delay == 0) {
+        log(LogLevel::ERROR, "Invalid configuration parameters");
+        return false;
+    }
+    if (boiler_on_threshold_1 >= SENSOR_MAX) {
+        log(LogLevel::WARNING, "Boiler threshold too high");
+    }
+    return true;
 }
