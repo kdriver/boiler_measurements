@@ -140,7 +140,7 @@ void send_measurement(float value, float humidity = -1)
   {
     Serial.print(influx->getLastErrorMessage());
     Serial.print("Failed to send temp/humidity to influx");
-    loggit->send("error sending temp/humidity to influx");
+    loggit->send("error sending the temp/humidity to influx");
   }
   else
     loggit->send(temperature.toLineProtocol());
