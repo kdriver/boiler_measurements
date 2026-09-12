@@ -41,7 +41,7 @@ enum orientation { LANDSCAPE, PORTRAIT };
 #define DEVICE "ESP32"
 #include <InfluxDb.h>
 #include "influx_stuff.h"
-InfluxDBClient *tick_client,*data_client;
+InfluxDBClient *data_client;
 
 // Point tick("sound_tick");
 Point diag("boiler_sound");
@@ -157,9 +157,7 @@ void create_graph(){
 void report_event_to_influx(Point &p, unsigned int status, unsigned int time_interval)
 {
   String payload;
-  //int response
-  //loggit->send("suppress influx reporting event\n");
-  //return;
+ 
   p.clearFields();
   p.addField("interval_raw", (float)time_interval);
   p.addField("interval_mins", (float)(time_interval / 60));
@@ -168,26 +166,17 @@ void report_event_to_influx(Point &p, unsigned int status, unsigned int time_int
 
   data_client->writePoint(p);
 
-  //payload = "boiler_status interval=" + String(time_interval);
-  //payload = payload + ",interval_mins=" + String(time_interval/60);
-  //payload = payload + ",interval_secs=" + String(time_interval%60);
-  //payload = payload + ",boiler_on=" + String(status);
-  //post_it(payload,"boiler_measurements");
-  //Serial.print(response);
+  
 }
 void diag_influx(Point &p, unsigned int sound, unsigned int boiler_status)
 {
-  //loggit->send("suppress influx reporting diag\n");
-  //return;
+ 
   p.clearFields();
   p.addField("value", (float)sound);
   p.addField("boiler_on", (float)(boiler_status == BOILER_ON ? 1 : 0));
   data_client->writePoint(p);
 
-  //String payload;
-  //payload = "boiler_sound value=" + String(sound);
-  //payload = payload + ",boiler_on=" + String(boiler_status==BOILER_ON?1:0);
-  //post_it(payload,"boiler_measurements");
+  
 }
 
 hw_timer_t *timer=NULL;
@@ -281,7 +270,7 @@ void setup_web_server()
 {
   server.on("/", HTTP_GET, [](AsyncWebServerRequest *request)
             {
-    sprintf(web_page,index_html,pp_history->moving_average(sample_average),boiler_status==0?"OFF":"ON",loop_delay,sample_period,sample_average,boiler_on_threshold_1,measurement_uncertainty,estimation_uncertainty,noise,(sample_average*loop_delay/1000.0));
+    snprintf(web_page,sizeof(web_page),index_html,pp_history->moving_average(sample_average),boiler_status==0?"OFF":"ON",loop_delay,sample_period,sample_average,boiler_on_threshold_1,measurement_uncertainty,estimation_uncertainty,noise,(sample_average*loop_delay/1000.0));
     request->send(200, "text/html", web_page); }); // Call the 'handleRoot' function when a client requests URI "/"
 
   server.on("/graph", HTTP_GET, [](AsyncWebServerRequest *request)
@@ -307,7 +296,7 @@ void setup_web_server()
     }
     labels = labels + String("]");
     labels = pp_history->list_of_times();
-    sprintf(web_page,graph,labels.c_str(),the_data.c_str(),the_mov_ave.c_str(),the_kalman_estimate.c_str());
+    snprintf(web_page,sizeof(web_page),graph,labels.c_str(),the_data.c_str(),the_mov_ave.c_str(),the_kalman_estimate.c_str());
     request->send(200, "text/html", web_page); });
 
   server.on("/get", HTTP_GET, [](AsyncWebServerRequest *request)
@@ -461,25 +450,15 @@ void setup()
 
   Serial.begin(9600);
 
-  // if (!display.begin(SSD1306_SWITCHCAPVCC, 0x3C))
-  // { // Address 0x3C for 128x32
-  //   Serial.println(F("SSD1306 allocation failed"));
-  //   for (;;)
-  //     ; // Don't proceed, loop forever
-  // }
+  
 
   Serial.println("I'm alive");
   Serial.println("Built on : " + String(compile_date));
-  // display.clearDisplay();
-  // p_lcd("Searching for WiFi", 0, 0);
+ 
 
   lights();
 
-  // tft.init();
-  // if (orient == LANDSCAPE)
-  //   tft.setRotation(1); // Landscape orientation, USB at bottom right
-  // else
-  //   tft.setRotation(0); // Landscape orientation, USB at bottom right
+  
 
   unsigned int restart_counter;
   restart_counter = 0;
@@ -555,39 +534,21 @@ void setup()
   data_client = new InfluxDBClient(INFLUXDB_HOST, INFLUXDB_ORG, INFLUXDB_DATABASE, INFLUXDB_TOKEN);
 
   String txt;
-  if (tick_client->validateConnection())
-    txt = "Influx Tick Connection validated";
-  else
-    txt = "Influx Tick Connection failed " + tick_client->getLastErrorMessage();
 
   Serial.println(txt);
   loggit->send(txt);
   if (data_client->validateConnection())
     txt = "Influx data Connection validated";
   else
-    txt = "Influx data Connection failed " + tick_client->getLastErrorMessage();
+    txt = "Influx data Connection failed " + data_client->getLastErrorMessage();
 
   Serial.println(txt);
   loggit->send(txt);
 
-  // tick.addTag("device", DEVICE);
-  // tick.addTag("SSID", WiFi.SSID());
-  // tick.addTag("IP", WiFi.localIP().toString());
+  
   Serial.print(INFLUXDB_HOST);
 
-  // tick.clearFields();
-  // Report RSSI of currently connected network
-  // tick.addField("rssi", WiFi.RSSI());
-  // if (!tick_client->writePoint(tick))
-  // {
-  //   Serial.print("InfluxDB write failed: ");
-  //   Serial.println(tick_client->getLastErrorMessage());
-  // }
-  // else
-  // {
-  //   Serial.println("wrote influx datapoint ok");
-  // }
-  // tick_influx(String("initialised"), address,1.0);
+  
 
   configTime(gmtOffset_sec, daylightOffset_sec, ntpServer);
   epoch = millis();
@@ -934,30 +895,3 @@ void loop()
 
 
 
-enum class LogLevel {
-    DEBUG,
-    INFO,
-    WARNING,
-    ERROR
-};
-
-void log(LogLevel level, const String& message) {
-    String prefix;
-    switch(level) {
-        case LogLevel::DEBUG: prefix = "DEBUG: "; break;
-        case LogLevel::INFO: prefix = "INFO: "; break;
-        case LogLevel::WARNING: prefix = "WARNING: "; break;
-        case LogLevel::ERROR: prefix = "ERROR: "; break;
-    }
-    loggit->send(prefix + message);
-}
-bool validateConfiguration() {
-    if (sample_average == 0 || sample_period == 0 || loop_delay == 0) {
-        log(LogLevel::ERROR, "Invalid configuration parameters");
-        return false;
-    }
-    if (boiler_on_threshold_1 >= SENSOR_MAX) {
-        log(LogLevel::WARNING, "Boiler threshold too high");
-    }
-    return true;
-}
