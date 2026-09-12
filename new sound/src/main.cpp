@@ -532,8 +532,6 @@ void setup()
 
   String txt;
 
-  Serial.println(txt);
-  loggit->send(txt);
   if (data_client->validateConnection())
     txt = "Influx data Connection validated";
   else
