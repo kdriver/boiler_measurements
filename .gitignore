@@ -1,4 +1,5 @@
 wifi_password.h
+influx_secrets.h
 .pio/
 .vscode/
 .DS_Store/

@@ -26,11 +26,10 @@ ESP8266WiFiMulti wifiMulti;
 // WiFi password
 #define WIFI_PASSWORD WIFIPASSWORD
 
+#include "influx_secrets.h"
 #define INFLUXDB_URL "http://piaware.local:8086"
 //#define INFLUXDB_PORT "1337"
-#define INFLUXDB_ORG "59edb8553f90a315"
 #define INFLUXDB_BUCKET "boiler_measurements"
-#define INFLUXDB_TOKEN "dIWPK_EXr7F0oNVXjbHd4it6susM2krNDoMyufZJ8ZSWKReVi8duq76GGJm5jNML3lBKnexcw3zMae4XNvYsmA=="
 
 
 // InfluxDB client instance

@@ -1,8 +1,6 @@
 
 #define NAME "Adams Bedroom"
 
-//  define battery if this is montoring the 12V battery voltage as well as the temp
-// #define BATTERY 1
 #define BLUE_LED 2
 
 #if defined(ESP32)
@@ -52,7 +50,7 @@ HTTPClient http;
 
 bool deep_sleep = true;
 #define US 1000000
-unsigned int sleep_for = 300 * US; // 300 seconds - 5 minutes.
+unsigned long sleep_for = 300 * US; // 300 seconds - 5 minutes.
 
 Point temperature(NAME);
 
@@ -72,12 +70,6 @@ const char *ssid = "cottage";        // your WiFi Name
 const char *password = WIFIPASSWORD; // Your Wifi Password
 
 UDPLogger *loggit;
-
-// to measure the 12V battery voltage
-unsigned int analog = A0;
-float input_voltage;
-float battery_voltage;
-float resistor_ratio = 5.7;
 
 void connect_to_wifi()
 {
@@ -146,19 +138,10 @@ void send_measurement(float value, float humidity = -1)
     loggit->send(temperature.toLineProtocol());
 }
 
-void send_measurement_voltage(float battery_v)
-{
-  temperature.clearFields();
-
-  temperature.addField("voltage", battery_v);
-  influx->writePoint(temperature);
-
-  loggit->send(temperature.toLineProtocol());
-}
-
 float current_temp = 0.0;
 
 // DS18B20 code
+#define MAX_TEMP_RETRIES 20
 float getTemperature()
 {
   float temp;
@@ -170,9 +153,18 @@ float getTemperature()
     temp = DS18B20.getTempCByIndex(0);
     delay(100);
     counter = counter + 1;
-  } while (temp == 85.0 || temp == (-127.0));
-  Serial.print(temp);
-  Serial.println(" degrees C");
+  } while ((temp == 85.0 || temp == (-127.0)) && counter < MAX_TEMP_RETRIES);
+
+  if (temp == 85.0 || temp == (-127.0))
+  {
+    Serial.println("Failed to read DS18B20 temperature after retries");
+    loggit->send("error reading DS18B20 temperature after retries");
+  }
+  else
+  {
+    Serial.print(temp);
+    Serial.println(" degrees C");
+  }
   return temp;
 }
 float getHumidity() {
@@ -363,14 +355,6 @@ void setup()
   float temperatureC = getTemperature();
   float humidity = getHumidity();
   send_measurement(temperatureC, humidity);
-
-#ifdef BATTERY
-  float reading = analogRead(analog) * 1.0;
-  loggit->send("raw read " + String(reading) + "\n");
-  input_voltage = reading / 1023.0 * 3.3;
-  battery_voltage = input_voltage * resistor_ratio;
-  send_measurement_voltage(battery_voltage);
-#endif
 
   flash_the_LED();
   // end of code
