@@ -119,7 +119,6 @@ unsigned int reset_count = 3;
 unsigned int loop_delay = 50;
 unsigned int sample_period = 50;
 unsigned int sample_average = 30;
-unsigned int boiler_on_threshold = 120;
 unsigned int boiler_on_threshold_1 = 1800;
 float measurement_uncertainty = 10;
 float estimation_uncertainty = 10;
@@ -185,8 +184,8 @@ portMUX_TYPE timerMux = portMUX_INITIALIZER_UNLOCKED;
 History *pp_history = new History(500);
 History *ppk_history = new History(500);
 
-void IRAM_ATTR sound();
-void IRAM_ATTR measureit();
+//void IRAM_ATTR sound();
+//void IRAM_ATTR measureit();
 unsigned long measure_interval = sample_period;
 unsigned int measurements[2];
 
@@ -311,8 +310,8 @@ void setup_web_server()
         if (request->hasParam(PARAM_INPUT_1)) {
           inputMessage = request->getParam(PARAM_INPUT_1)->value();
           inputParam = PARAM_INPUT_1;
-          boiler_on_threshold = inputMessage.toInt();
-          NVS.setInt("b_on_thresh",boiler_on_threshold,true);
+          // option deprecated to avoid confuson with boiler_on_threshold_1
+          
         }
         if (request->hasParam(PARAM_INPUT_2)) {
           inputMessage = request->getParam(PARAM_INPUT_2)->value();
@@ -402,7 +401,7 @@ void setup_nv_ram(){
   else
     loggit->send("read parameters from NVRAM\n");
 
-  boiler_on_threshold = NVS.getInt("b_on_thresh");
+
   loop_delay = NVS.getInt("loop_delay");
   sample_period = NVS.getInt("sample_period");
   sample_average = NVS.getInt("sample_average");
@@ -421,7 +420,6 @@ void setup_nv_ram(){
 
   String report = "";
   report += " boiler on threshold1 set to " + String(boiler_on_threshold_1) + "\n";
-  report += " boiler on (unused)   set to " + String(boiler_on_threshold) + "\n";
   report += " sample Average       set to " + String(sample_average) + "\n";
   Serial.println(report);
   loggit->send(report);
@@ -462,7 +460,7 @@ void setup()
 
   unsigned int restart_counter;
   restart_counter = 0;
-  WiFi.begin("cottage", WIFIPASSWORD);
+  WiFi.begin(MYSSID, WIFIPASSWORD);
   // Wait for connection
   while (WiFi.status() != WL_CONNECTED)
   {
@@ -490,7 +488,7 @@ void setup()
   address = WiFi.localIP().toString();
   Serial.println("");
   Serial.print("Connected to ");
-  Serial.println("cottage");
+  Serial.println(MYSSID);
   Serial.print("IP address: ");
   Serial.println(address);
 
@@ -530,7 +528,6 @@ void setup()
   Serial.println("Start up Influx connections ");
   delay(100);
 
-  tick_client = new InfluxDBClient(INFLUXDB_HOST, INFLUXDB_ORG, INFLUXDB_DATABASE, INFLUXDB_TOKEN);
   data_client = new InfluxDBClient(INFLUXDB_HOST, INFLUXDB_ORG, INFLUXDB_DATABASE, INFLUXDB_TOKEN);
 
   String txt;
