@@ -1,0 +1,15 @@
+{
+	"folders": [
+		{
+			"path": "."
+		},
+		{
+			"name": "temperature3",
+			"path": "temperature3"
+		},
+		{
+			"path": "ldr"
+		}
+	],
+	"settings": {}
+}

@@ -3,6 +3,8 @@
 #include <ESP8266WiFiMulti.h>
 #include <ESP8266mDNS.h>
 #include <ESP8266WebServer.h>
+#include <ESP8266HTTPClient.h>
+#include <ArduinoJson.h>
 #include <ESP_EEPROM.h>
 #include <mDNSResolver.h>
 ESP8266WiFiMulti wifiMulti;
@@ -19,7 +21,11 @@ enum Attribute { OnThreshold,OffThreshold,Debug };
 #include "influx_stuff.h"
 
 
-String ldr_name = "underfloor";
+String ldr_name = "boiler_ldr";
+
+//String CONFIG_HOST = "http://piaware.local:9090";
+String CONFIG_HOST = "http://192.168.0.163:9090";
+String CONFIG_FILE = "/sensors.json";
 
 InfluxDBClient *influx;
 Point ldr_on_off("ldr_on_off");
@@ -124,6 +130,60 @@ void report_ldr_value(String key,float value)
     loggit->send(lp);
   }
 }
+
+// Fetch the InfluxDB settings from the config server (same sensors.json as
+// temperature4). Values are copied into the influx_*_s Strings so they stay
+// valid after the JSON document goes out of scope. If the fetch or parse
+// fails, the compiled-in defaults from influx_secrets.h are kept.
+void get_configuration(void)
+{
+  influx_host_s = INFLUXDB_HOST;
+  influx_orgid_s = INFLUXDB_ORG;
+  influx_bucket_s = INFLUXDB_DATABASE;
+  influx_token_s = INFLUXDB_TOKEN;
+
+  WiFiClient client;
+  HTTPClient http;
+  http.begin(client, CONFIG_HOST + CONFIG_FILE);
+  int httpCode = http.GET();
+
+  if (httpCode != HTTP_CODE_OK)
+  {
+    String txt = ldr_name + " config fetch failed (" +
+                 (httpCode > 0 ? String(httpCode) : http.errorToString(httpCode)) +
+                 ") - using compiled-in Influx defaults";
+    Serial.println(txt);
+    loggit->send(txt);
+    http.end();
+    return;
+  }
+
+  JsonDocument doc;
+  DeserializationError error = deserializeJson(doc, http.getString());
+  http.end();
+
+  if (error)
+  {
+    String txt = ldr_name + " config parse failed (" + String(error.c_str()) +
+                 ") - using compiled-in Influx defaults";
+    Serial.println(txt);
+    loggit->send(txt);
+    return;
+  }
+
+  JsonObject cfg = doc["influx_config"];
+  influx_host_s = cfg["host"] | INFLUXDB_HOST;
+  influx_orgid_s = cfg["organisationID"] | INFLUXDB_ORG;
+  influx_org_s = cfg["organisation"] | "";
+  influx_bucket_s = cfg["bucket"] | INFLUXDB_DATABASE;
+  influx_token_s = cfg["token"] | INFLUXDB_TOKEN;
+
+  String txt = ldr_name + " config loaded: influx host " + influx_host_s +
+               " org " + influx_org_s + " bucket " + influx_bucket_s;
+  Serial.println(txt);
+  loggit->send(txt);
+}
+
 void setup(void){
   char text[100];
   Serial.begin(9600);
@@ -162,7 +222,8 @@ void setup(void){
     } else {
       Serial.println("Error setting up MDNS responder!");
   }
-  influx = new InfluxDBClient(INFLUXDB_HOST, INFLUXDB_ORG, INFLUXDB_DATABASE, INFLUXDB_TOKEN);
+  get_configuration();
+  influx = new InfluxDBClient(influx_host_s, influx_orgid_s, influx_bucket_s, influx_token_s);
 
   String txt;
   if ( influx->validateConnection() ) 

@@ -5,22 +5,17 @@
 
 #if defined(ESP32)
 #define ONE_WIRE_BUS 4
-#include <WiFiMulti.h>
+#include <WiFi.h>
 #include <ESPmDNS.h>
 
-WiFiMulti wifiMulti;
 #define DEVICE "ESP32"
 #define DHTPIN 2
 
 #elif defined(ESP8266)
 
 #define ONE_WIRE_BUS D2
-#include <ESP8266WiFiMulti.h>
+#include <ESP8266WiFi.h>
 #include <ESP8266mDNS.h>
-#include <mDNSResolver.h>
-ESP8266WiFiMulti wifiMulti;
-WiFiUDP udp;
-mDNSResolver::Resolver resolver(udp);
 
 #define DEVICE "ESP8266"
 #define DHTPIN D4
@@ -71,24 +66,96 @@ const char *password = WIFIPASSWORD; // Your Wifi Password
 
 UDPLogger *loggit;
 
+// Cache the AP's channel + BSSID across deep sleep so the next boot can
+// connect directly instead of doing a full channel scan. This is the
+// standard ESP8266/ESP32 "fast reconnect" trick and typically cuts
+// connect time from several seconds down to well under a second.
+#if defined(ESP8266)
+struct WifiRtcData
+{
+  uint32_t magic;
+  uint8_t channel;
+  uint8_t bssid[6];
+};
+const uint32_t WIFI_RTC_MAGIC = 0x57494649; // "WIFI"
+
+bool loadWifiRtcData(WifiRtcData &data)
+{
+  ESP.rtcUserMemoryRead(0, (uint32_t *)&data, sizeof(data));
+  return data.magic == WIFI_RTC_MAGIC;
+}
+
+void saveWifiRtcData(uint8_t channel, const uint8_t *bssid)
+{
+  WifiRtcData data;
+  data.magic = WIFI_RTC_MAGIC;
+  data.channel = channel;
+  memcpy(data.bssid, bssid, 6);
+  ESP.rtcUserMemoryWrite(0, (uint32_t *)&data, sizeof(data));
+}
+#elif defined(ESP32)
+RTC_DATA_ATTR uint8_t rtc_wifi_channel = 0;
+RTC_DATA_ATTR uint8_t rtc_wifi_bssid[6] = {0, 0, 0, 0, 0, 0};
+RTC_DATA_ATTR bool rtc_wifi_valid = false;
+#endif
+
 void connect_to_wifi()
 {
+  WiFi.persistent(false); // avoid a flash write on every boot; credentials are compiled in
   WiFi.mode(WIFI_STA);
-  wifiMulti.addAP(ssid, password);
-  // WiFi.begin(ssid, password);
-  int counter = 0;
-  while (wifiMulti.run() != WL_CONNECTED)
+
+  bool haveCachedAp = false;
+
+#if defined(ESP8266)
+  WifiRtcData rtcData;
+  haveCachedAp = loadWifiRtcData(rtcData);
+  if (haveCachedAp)
+    WiFi.begin(ssid, password, rtcData.channel, rtcData.bssid, true);
+#elif defined(ESP32)
+  haveCachedAp = rtc_wifi_valid;
+  if (haveCachedAp)
+    WiFi.begin(ssid, password, rtc_wifi_channel, rtc_wifi_bssid, true);
+#endif
+
+  if (!haveCachedAp)
+    WiFi.begin(ssid, password);
+
+  const unsigned long FAST_TIMEOUT_MS = 3000;
+  const unsigned long FULL_TIMEOUT_MS = 10000;
+  unsigned long start = millis();
+  bool triedFullScan = !haveCachedAp;
+
+  while (WiFi.status() != WL_CONNECTED)
   {
-    Serial.println(".");
-    counter = counter + 1;
-    if (counter > 20)
+    delay(100);
+    Serial.print(".");
+    unsigned long elapsed = millis() - start;
+    if (!triedFullScan && elapsed > FAST_TIMEOUT_MS)
     {
-      Serial.println("Can't connect to WiFi");
+      // Cached channel/BSSID didn't work (AP likely roamed) - fall back to a full scan
+      Serial.println("\nFast reconnect failed, falling back to full scan");
+      WiFi.disconnect();
+      WiFi.begin(ssid, password);
+      triedFullScan = true;
+      start = millis();
+    }
+    else if (triedFullScan && elapsed > FULL_TIMEOUT_MS)
+    {
+      Serial.println("\nCan't connect to WiFi");
       delay(1000);
       ESP.restart();
     }
-    delay(500);
   }
+  Serial.println();
+
+#if defined(ESP8266)
+  saveWifiRtcData(WiFi.channel(), WiFi.BSSID());
+#elif defined(ESP32)
+  rtc_wifi_channel = WiFi.channel();
+  memcpy(rtc_wifi_bssid, WiFi.BSSID(), 6);
+  rtc_wifi_valid = true;
+#endif
+
   Serial.print("Connected to WiFi, IP address: ");
   Serial.println(WiFi.localIP());
   delay(10);
@@ -103,14 +170,7 @@ void connect_to_wifi()
   MDNS.addService("http", "tcp", 80);
 
   delay(10);
-#ifdef ESP32
-  logging_server = MDNS.queryHost("piaware");
-#else
-  logging_server = resolver.search("piaware.local");
-#endif
-
-  Serial.println(logging_server.toString());
-  logging_server =  IPAddress(192,168,0,163);
+  logging_server = IPAddress(192, 168, 0, 163);
   loggit = new UDPLogger(logging_server, (unsigned short int)8788);
   loggit->init(NAME);
 }
@@ -203,6 +263,12 @@ void flash_the_LED()
 
 void get_configuration(void)
 {
+  // Compiled-in defaults, used if the config server can't be reached or parsed.
+  influx_host_s = INFLUXDB_HOST;
+  influx_token_s = INFLUXDB_TOKEN;
+  influx_orgid_s = INFLUXDB_ORG;
+  influx_bucket_s = INFLUXDB_DATABASE;
+
   WiFiClient client;
   http.begin(client, CONFIG_HOST + CONFIG_FILE); // HTTP
   int httpCode = http.GET();
@@ -260,23 +326,23 @@ void get_configuration(void)
         Serial.println(NAME);
         }
       
-      influx_host = buffer["influx_config"]["host"];
-      influx_token = buffer["influx_config"]["token"];
-      influx_orgid = buffer["influx_config"]["organisationID"];
-      influx_org = buffer["influx_config"]["organisation"];
-      influx_bucket = buffer["influx_config"]["bucket"];
+      // Copy into Strings: the JSON buffer is freed when this function returns.
+      JsonObject cfg = buffer["influx_config"];
+      influx_host_s = cfg["host"] | INFLUXDB_HOST;
+      influx_token_s = cfg["token"] | INFLUXDB_TOKEN;
+      influx_orgid_s = cfg["organisationID"] | INFLUXDB_ORG;
+      influx_org_s = cfg["organisation"] | "";
+      influx_bucket_s = cfg["bucket"] | INFLUXDB_DATABASE;
 
       Serial.println("Influx Config:");
       Serial.print(" host is         : ");
-      Serial.println(influx_host);
-      Serial.print(" token is        : ");
-      Serial.println(influx_token);
+      Serial.println(influx_host_s);
       Serial.print(" orgID is        : ");
-      Serial.println(influx_orgid);
+      Serial.println(influx_orgid_s);
       Serial.print(" organisation is : ");
-      Serial.println(influx_org);
+      Serial.println(influx_org_s);
       Serial.print(" bucket is       : ");
-      Serial.println(influx_bucket);
+      Serial.println(influx_bucket_s);
     }
     else
     {
@@ -311,11 +377,11 @@ void setup()
 
   get_configuration();
 
-  influx = new InfluxDBClient(influx_host, influx_orgid, influx_bucket, influx_token);
+  influx = new InfluxDBClient(influx_host_s, influx_orgid_s, influx_bucket_s, influx_token_s);
 
   Serial.println("Built on " + String(compile_date));
   Serial.print("InfluxDB URL ");
-  Serial.println(influx_host);
+  Serial.println(influx_host_s);
 
   if (influx->validateConnection())
   {
