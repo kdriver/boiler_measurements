@@ -7,9 +7,9 @@
 #include <ArduinoJson.h>
 #include <ESP_EEPROM.h>
 #include <mDNSResolver.h>
+#include <new>
+#include <ArduinoOTA.h>
 ESP8266WiFiMulti wifiMulti;
-WiFiUDP udp;
-mDNSResolver::Resolver resolver(udp);
 
 // these two lines need to be before include StringHandler
 enum Command  { Get,Set,Help,Status,Reset};
@@ -30,6 +30,7 @@ String CONFIG_FILE = "/sensors.json";
 InfluxDBClient *influx;
 Point ldr_on_off("ldr_on_off");
 Point ldr_levels("ldr_levels");
+Point ldr_events("ldr_events");
 
 
 #define MDNS_NAME ldr_name
@@ -66,7 +67,21 @@ unsigned long since_epoch;
 
 BoilerAction boiler;
 BoilerState boiler_status= boiler_is_off;
-unsigned int boiler_switched_on_time;
+// raw millis() when the boiler switched on; durations are computed as
+// (millis() - boiler_switched_on_ms) so they stay correct across the
+// ~49.7 day millis() rollover
+unsigned long boiler_switched_on_ms;
+
+// seconds since boot; micros64() does not roll over
+unsigned long long uptime_secs(void)
+{
+  return micros64() / 1000000ULL;
+}
+
+unsigned long boiler_on_secs(void)
+{
+  return (millis() - boiler_switched_on_ms) / 1000;
+}
 
 unsigned int min_level = 1023;
 unsigned int max_level = 0;
@@ -205,7 +220,24 @@ void setup(void){
 #ifdef ESP32
   logging_server = MDNS.queryHost("piaware");
 #else
-  logging_server = resolver.search("piaware.local");
+  {
+    // The resolver keeps its own copy of the WiFiUDP socket bound to the
+    // mDNS port (5353) for as long as it exists, which stops MDNS.begin() -
+    // and therefore boiler_ldr.local and OTA discovery - from starting, so
+    // it is destroyed once the lookup is done.
+    // mDNSResolver never initialises its private 'init' flag, so it only
+    // works from zeroed memory (as a global it got that for free). calloc
+    // + placement new gives it zeroed memory with a lifetime we control.
+    WiFiUDP resolver_udp;
+    void *mem = calloc(1, sizeof(mDNSResolver::Resolver));
+    if (mem)
+    {
+      auto *resolver = new (mem) mDNSResolver::Resolver(resolver_udp);
+      logging_server = resolver->search("piaware.local");
+      resolver->~Resolver();
+      free(mem);
+    }
+  }
 #endif
  
   loggit = new UDPLogger(logging_server,(unsigned short int)8788);
@@ -234,6 +266,28 @@ void setup(void){
 
   Serial.println(txt);
   loggit->send(txt);
+
+  // Record the restart so a reboot mid-burn shows up as a gap in the data
+  // rather than an unexplained extra "on" with no preceding "off".
+  ldr_events.addField("event", "startup");
+  ldr_events.addField("reset_reason", ESP.getResetReason());
+  ldr_events.addField("build", compile_date);
+  if (!influx->writePoint(ldr_events))
+  {
+    txt = ldr_name + " Failed to send startup event to influx " + influx->getLastErrorMessage();
+    Serial.println(txt);
+    loggit->send(txt);
+  }
+  else
+    loggit->send(ldr_events.toLineProtocol());
+
+  ArduinoOTA.setHostname(ldr_name.c_str());
+#ifdef OTA_PASSWORD
+  ArduinoOTA.setPassword(OTA_PASSWORD);
+#endif
+  ArduinoOTA.onStart([]() { loggit->send(ldr_name + " OTA update starting"); });
+  ArduinoOTA.onError([](ota_error_t error) { loggit->send(ldr_name + " OTA error " + String(error)); });
+  ArduinoOTA.begin(false);   // mDNS is already started above
 
   epoch = millis()/1000;
   server.on("/", handleRoot);               // Call the 'handleRoot' function when a client requests URI "/"
@@ -312,17 +366,20 @@ String command(String command)
               thresholds.on_thresh = value;
               EEPROM.put(0,thresholds);
               EEPROM.commit();
+              answer = "On Threshold set to " + String(thresholds.on_thresh);
             break;
             case OffThreshold:
               thresholds.off_thresh = value;
               EEPROM.put(0,thresholds);
               EEPROM.commit();
+              answer = "Off Threshold set to " + String(thresholds.off_thresh);
             break;
             case Debug:
               if ( value == 0 )
                 DEBUG_ON = false;
               else
                 DEBUG_ON = true;
+              answer = "DEBUG_ON set to " + String(DEBUG_ON);
             break;
             default:
               answer = "Unknown attribute " + String(sh.get_token(2));
@@ -338,9 +395,7 @@ String command(String command)
   
       if ( boiler_status == boiler_is_on)
       {
-        int boiler_on_for;
-        boiler_on_for = (millis()/1000) - boiler_switched_on_time;
-        answer = "Boiler has been ON for " + String(boiler_on_for) + " seconds\nCurrent level " + String(current_level) + "\n";
+        answer = "Boiler has been ON for " + String(boiler_on_secs()) + " seconds\nCurrent level " + String(current_level) + "\n";
       }
       else
       {
@@ -350,7 +405,7 @@ String command(String command)
       
       answer = answer + "On Threshold : " + String(thresholds.on_thresh) + "\n";
       answer = answer + "Off Threshold : " + String(thresholds.off_thresh) + "\n";
-      answer = answer + "Running for " + String(millis()/1000) + " seconds ( " + String(millis()/1000/3600) + " hours ) ";
+      answer = answer + "Running for " + String((unsigned long)uptime_secs()) + " seconds ( " + String((unsigned long)(uptime_secs()/3600)) + " hours ) ";
     break;
     case Help:
     answer = "Commands ( ";
@@ -416,6 +471,7 @@ void loop() {
     }
   }
   MDNS.update();
+  ArduinoOTA.handle();
 
   handleUDPPackets();
 
@@ -477,15 +533,14 @@ if ( (boiler_status == boiler_is_on ) && (a0pin <  thresholds.off_thresh ) )
     case boiler_switched_on:
       Serial.println("Boiler switched on");
       loggit->send("Boiler switched on");
-      boiler_switched_on_time = millis()/1000;
+      boiler_switched_on_ms = millis();
       boiler_status = boiler_is_on;
       report_boiler_status(boiler_is_on,0);
     break;
     case boiler_switched_off:
       if ( boiler_status == boiler_is_on )
       {
-        int boiler_on_for;
-        boiler_on_for = (millis()/1000) - boiler_switched_on_time;
+        unsigned long boiler_on_for = boiler_on_secs();
         String txt = "Boiler switched off after " ;
         txt += boiler_on_for;
         txt += " seconds , boiler switched OFF ";
@@ -508,7 +563,7 @@ void handleRoot() {
   document = document +  String(current_level,DEC);
   document = document +  "</p><p> Boiler status ";
   document = document + String((boiler_status == boiler_is_on) ? "ON"  : "OFF");
-  document = document + "</p>Up and running for " + String(millis()/1000/3600) + " hours </p>";
+  document = document + "</p>Up and running for " + String((unsigned long)(uptime_secs()/3600)) + " hours </p>";
   document = document + "</body></</html>";
 
   
