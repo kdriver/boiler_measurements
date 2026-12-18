@@ -43,6 +43,7 @@ WiFiUDP  control;
 
 ESP8266WebServer server(80);
 void handleRoot();              // function prototypes for HTTP handlers
+String check_thresholds(unsigned int on, unsigned int off);
 void handleNotFound();
 
 CommandSet ldr_commands[] = {{"GET",Get,2},{"SET",Set,4} ,{"HELP",Help,1},{"STATUS",Status,1},{"RESET",Reset,1}};
@@ -53,6 +54,7 @@ enum BoilerAction { boiler_switched_on, boiler_switched_off, boiler_no_change};
 
 #define ON_THRESHOLD 400
 #define OFF_THRESHOLD 300
+#define MAX_LEVEL 1023      // analogRead(A0) range is 0..1023
 
 // 10 seconds
 #define TICK_INTERVAL_MS (1000*30)
@@ -310,6 +312,20 @@ void setup(void){
     EEPROM.commit();
   }
   EEPROM.get(0,thresholds);
+
+  // A bad pair could have been saved by older firmware, which did not
+  // validate SET - fall back to the defaults rather than run with it.
+  String problem = check_thresholds(thresholds.on_thresh, thresholds.off_thresh);
+  if (problem.length())
+  {
+    String txt = ldr_name + " stored thresholds invalid (" + problem + ") - resetting to defaults";
+    Serial.println(txt);
+    loggit->send(txt);
+    thresholds.on_thresh = ON_THRESHOLD;
+    thresholds.off_thresh = OFF_THRESHOLD;
+    EEPROM.put(0,thresholds);
+    EEPROM.commit();
+  }
   sprintf(text,"on threshold=%d , off_threshold=%d\n",thresholds.on_thresh,thresholds.off_thresh);
   Serial.print(text);
 
@@ -319,6 +335,29 @@ void setup(void){
   Serial.println("start UDP server on port 8788 " + String(udp)); 
 
 }
+// true if the string is a plain non-negative integer (digits only)
+bool is_number(const char *s)
+{
+  if (*s == 0)
+    return false;
+  for (; *s; s++)
+    if (!isdigit((unsigned char)*s))
+      return false;
+  return true;
+}
+
+// The on threshold must be above the off threshold, otherwise the
+// hysteresis between them is lost and the state can flap.
+// Returns an empty string if the pair is valid, else the reason.
+String check_thresholds(unsigned int on, unsigned int off)
+{
+  if (on > MAX_LEVEL || off > MAX_LEVEL)
+    return "thresholds must be 0.." + String(MAX_LEVEL);
+  if (on <= off)
+    return "ON_THRESHOLD (" + String(on) + ") must be greater than OFF_THRESHOLD (" + String(off) + ")";
+  return "";
+}
+
 String command(String command)
 {
   command.toUpperCase();
@@ -358,17 +397,37 @@ String command(String command)
       }
     break;
     case Set:
-    unsigned int value ;
-      value = sh.get_value();
+    {
+      // SET <attribute> = <value> : the value is the 4th token
+      const char *value_token = sh.get_token(3);
+      if (!is_number(value_token))
+      {
+        answer = "Invalid value '" + String(value_token) + "' - must be a number 0.." + String(MAX_LEVEL);
+        break;
+      }
+      unsigned int value = sh.get_value();
+      String problem;
       switch(sh.get_attribute())
           {
             case OnThreshold:
+              problem = check_thresholds(value, thresholds.off_thresh);
+              if (problem.length())
+              {
+                answer = "On Threshold not changed: " + problem;
+                break;
+              }
               thresholds.on_thresh = value;
               EEPROM.put(0,thresholds);
               EEPROM.commit();
               answer = "On Threshold set to " + String(thresholds.on_thresh);
             break;
             case OffThreshold:
+              problem = check_thresholds(thresholds.on_thresh, value);
+              if (problem.length())
+              {
+                answer = "Off Threshold not changed: " + problem;
+                break;
+              }
               thresholds.off_thresh = value;
               EEPROM.put(0,thresholds);
               EEPROM.commit();
@@ -385,6 +444,7 @@ String command(String command)
               answer = "Unknown attribute " + String(sh.get_token(2));
             break;
           }
+    }
     break;
     case Reset:
         answer = "Resetting in 5 seconds ";
